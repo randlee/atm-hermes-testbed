@@ -156,8 +156,9 @@ COPY --chmod=0755 --from=uv_source /usr/local/bin/uv /usr/local/bin/uvx /usr/loc
 # symlinks in the source image (and need to live on PATH).
 #
 # No corepack: Node unbundled it upstream, so node:26 ships only npm in
-# /usr/local/lib/node_modules.  Nothing here needs it — no package.json
-# declares a `packageManager`, and no build step shells out to yarn or pnpm.
+# /usr/local/lib/node_modules. The pnpm era (v0.23.1+) stages pnpm via
+# `npm install -g pnpm@12` in the dependency-install step below — not corepack
+# — so npm remains the only bootstrap package manager needed here.
 #
 # See node_source stage at the top of the file for the version-bump
 # rationale (#4977).
@@ -168,40 +169,59 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && 
 
 WORKDIR /opt/hermes
 
-# ---------- Layer-cached dependency install ----------
-# Copy only package manifests first so npm install + Playwright are cached
-# unless the lockfiles themselves change.
+# ---------- Layer-cached dependency install (era-aware: npm vs pnpm) ----------
+# Upstream switched the JS workspaces npm→pnpm at v0.23.1 (commit 7062229090
+# "chore(js): switch the workspaces from npm to pnpm"). pnpm tags ship
+# pnpm-lock.yaml + pnpm-workspace.yaml + .npmrc and NO package-lock.json, so
+# the old unconditional `COPY package.json package-lock.json` + `npm install`
+# failed on every v0.23.x tag (hit live building v0.23.6-atm for atm 1.7
+# prerelease validation). PKG_MANAGER is detected by build.sh from the
+# checked-out tag's lockfile presence and passed as a build-arg.
 #
-# ui-tui/packages/hermes-ink/ is copied IN FULL (not just its manifests)
-# because it is referenced as a `file:` workspace dependency from
-# ui-tui/package.json.  Copying the tree up front lets npm resolve the
-# workspace to real content instead of stopping at a bare package.json.
-COPY package.json package-lock.json ./
-COPY web/package.json web/
-COPY ui-tui/package.json ui-tui/
-COPY ui-tui/packages/hermes-ink/ ui-tui/packages/hermes-ink/
-# apps/shared/ is copied IN FULL because web/package.json references it as a
-# `file:` workspace dependency (same pattern as hermes-ink above).
-COPY apps/shared/ apps/shared/
-
+# Docker COPY cannot branch on a build-arg, so the era-specific manifest copy
+# + install runs inside a BuildKit bind-mount of the context (DOCKER_BUILDKIT=1
+# is already set by build.sh). Trade-off: this layer keys on the mounted
+# context rather than manifest-only COPYs; for the pnpm/assembler era the
+# expensive node install happens in the post-source-copy assembler step anyway
+# (node-deps.mjs), so early-step caching matters mainly for the legacy npm era.
+#
+# ui-tui/packages/hermes-ink/ and apps/shared/ are copied IN FULL because they
+# are `file:` workspace dependencies (ui-tui/package.json, web/package.json);
+# the workspace resolver needs real content, not a bare package.json.
+#
+# pnpm era: stage pnpm 12 (the lockfile's pin; node-deps.mjs requires the pnpm
+# native executable on PATH) and the pnpm manifests, but do NOT run a raw early
+# `pnpm install` — the assembler-era scripts/build/node-deps.mjs (the tag's own
+# version, run post-source-copy below) performs pnpm's frozen install itself,
+# exactly as upstream's frontend_build stage does. npm era: unchanged early
+# `npm install` (the v0.22.x assembler node-deps.mjs reuses it receipt-based).
+ARG PKG_MANAGER=npm
 # `npm_config_install_links=false` forces npm to install `file:` deps as
-# symlinks instead of copies.  This is the default since npm 10+, which is
-# what the image ships now (via the node:22 source stage).  We set it
-# explicitly anyway as defense-in-depth: the previous Debian-bundled npm
-# 9.x defaulted to install-as-copy, which produced a hidden
-# node_modules/.package-lock.json that permanently disagreed with the root
-# lock on the @hermes/ink entry, tripped the TUI launcher's
-# `_tui_need_npm_install()` check on every startup, and triggered a
-# runtime `npm install` that then failed with EACCES.  Keeping the env
-# guards against a future regression if the source npm version changes.
+# symlinks instead of copies (defense-in-depth against the npm 9.x
+# install-as-copy regression that tripped _tui_need_npm_install(); ignored by
+# pnpm). Kept for the npm era.
 ENV npm_config_install_links=false
-
-RUN npm install --prefer-offline --no-audit --fetch-retries=5 && \
+RUN --mount=type=bind,source=.,target=/ctx \
+    set -eu; \
+    cp /ctx/package.json ./; \
+    mkdir -p web ui-tui/packages apps; \
+    cp /ctx/web/package.json web/; \
+    cp /ctx/ui-tui/package.json ui-tui/; \
+    cp -a /ctx/ui-tui/packages/hermes-ink ui-tui/packages/; \
+    cp -a /ctx/apps/shared apps/; \
+    if [ "$PKG_MANAGER" = "pnpm" ]; then \
+        cp /ctx/pnpm-lock.yaml /ctx/pnpm-workspace.yaml /ctx/.npmrc ./; \
+        npm install -g pnpm@12 --no-audit --fetch-retries=5; \
+        pnpm --version; \
+    else \
+        cp /ctx/package-lock.json ./; \
+        npm install --prefer-offline --no-audit --fetch-retries=5; \
+        npm cache clean --force; \
+    fi; \
     for i in 1 2 3; do \
         npx playwright install --with-deps chromium --only-shell && break || \
         { [ "$i" = 3 ] && exit 1; echo "playwright install failed (attempt $i); retrying in 10s"; sleep 10; }; \
-    done && \
-    npm cache clean --force
+    done
 
 # ---------- Photon iMessage sidecar deps (baked, NS-606) ----------
 # The photon plugin's Node sidecar needs its own node_modules
