@@ -88,6 +88,19 @@ resolve_hermes_release() {
       }' | sort | tail -1 | cut -f2)"
   fi
 
+  # Upstream-freshness guard (Rand 2026-12-04): the colima test validates a fresh
+  # install of the latest upstream release, so the fork must not lag it. Compare
+  # the selected fork base to upstream's latest release tag; fail loud if behind.
+  # Era-aware rank (date-style v2026.x < semver v0.x; plain sort -V mis-ranks them).
+  # Upstream unreachable -> labelled stderr warning, carry on. Never fail silently.
+  vrank() { printf '%s' "$1" | awk '{v=$0;sub(/^v/,"",v);sub(/-atm$/,"",v);n=split(v,p,".");printf "%d%04d%04d%04d%04d",(p[1]+0>=1000)?0:1,p[1]+0,p[2]+0,p[3]+0,(n>=4?p[4]+0:0)}'; }
+  upstream_latest="$(gh api repos/NousResearch/hermes-agent/releases/latest -q .tag_name 2>/dev/null || true)"
+  if [ -z "$upstream_latest" ]; then
+    echo "WARN: upstream NousResearch/hermes-agent latest release unreachable — fork-freshness check SKIPPED (labelled, not silent)" >&2
+  elif [ "$(vrank "${HERMES_TAG%-atm}")" -lt "$(vrank "$upstream_latest")" ]; then
+    release_error "fork behind upstream: colima would test $HERMES_TAG but upstream latest is $upstream_latest. Fix: cut ${upstream_latest}-atm on randlee/hermes-agent (loki@hermes)."
+  fi
+
   HERMES_SHA="$(printf '%s\n' "$release_tags" | awk -F '\t' -v tag="$HERMES_TAG" '$1 == tag { print $2; exit }')"
   [ -n "$HERMES_SHA" ] || release_error "HERMES_REF must name an existing v*-atm release tag"
   prepare_hermes_checkout
