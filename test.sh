@@ -42,6 +42,32 @@ HERMES_RELEASE="$($HERE/build.sh resolve-hermes-release)" || die "Hermes release
 HERMES_TAG="$(printf '%s\n' "$HERMES_RELEASE" | sed -n 's/^tag=//p')"
 HERMES_SHA="$(printf '%s\n' "$HERMES_RELEASE" | sed -n 's/^sha=//p')"
 echo "hermes release: $HERMES_TAG @ $HERMES_SHA"
+if [ -n "${ATM_STABLE_TAG:-}" ]; then
+  # Stable-release sourcing (Rand/team-lead 2026-12-04): validate a PUBLISHED
+  # stable atm release (e.g. ATM_STABLE_TAG=v1.7.0), not a prerelease. Tarball +
+  # wheels come from the stable GitHub Release assets. The 1.7.0 graft linux
+  # wheel is manylinux_2_34_x86_64 ONLY (no aarch64-linux), so force the amd64
+  # container (Rosetta on an arm64 host); the host's own macOS arm64 graft wheel
+  # is unaffected. Prerelease path below is unchanged when ATM_STABLE_TAG unset.
+  TAG="$ATM_STABLE_TAG"; V="${TAG#v}"
+  ARCH=x86_64; export TESTBED_PLATFORM=amd64
+  SHA="$(gh api "repos/$ATM_REPO/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null || echo unknown)"
+  echo "atm $V = $TAG (STABLE release); arch $ARCH (forced amd64: graft linux wheel x86_64-only)"
+  ATM_DIR="$HERE/.cache/atm-$V"; WHEELS="$HERE/.cache/wheels-$V"
+  if [ ! -f "$ATM_DIR/atm_${V}_${ARCH}-unknown-linux-gnu.tar.gz" ]; then
+    rm -rf "$ATM_DIR"; mkdir -p "$ATM_DIR"
+    gh release download "$TAG" -R "$ATM_REPO" -p "atm_${V}_${ARCH}-unknown-linux-gnu.tar.gz" -D "$ATM_DIR" || die "stable tarball download failed ($TAG)"
+  fi
+  if ! ls "$WHEELS"/hermes_atm-*.whl >/dev/null 2>&1 || [ ! -f "$WHEELS/checksums.txt" ]; then
+    rm -rf "$WHEELS"; mkdir -p "$WHEELS"
+    gh release download "$TAG" -R "$ATM_REPO" --clobber -D "$WHEELS" \
+      -p "hermes_atm-${V}-py3-none-any.whl" \
+      -p "atm_graft-${V}-cp311-abi3-manylinux_2_34_${ARCH}.whl" \
+      -p "checksums.txt" || die "stable wheels download failed ($TAG)"
+  fi
+  (cd "$WHEELS" && grep -E " (hermes_atm-${V}-py3-none-any|atm_graft-${V}-cp311-abi3-manylinux_2_34_${ARCH})\.whl$" checksums.txt \
+    | shasum -a 256 -c -) || die "stable wheel checksum verification failed ($TAG)"
+else
 TAG="$(gh api "repos/$ATM_REPO/git/matching-refs/tags/prerelease/" --jq '.[].ref' | sed 's|^refs/tags/||' | sort -V | tail -1)"
 [ -n "$TAG" ] || die "no prerelease/vX.Y.Z tag in $ATM_REPO"
 V="${TAG#prerelease/v}"
@@ -77,6 +103,7 @@ fi
 (cd "$WHEELS" && grep -E " (hermes_atm-${V}-py3-none-any|atm_graft-${V}-cp311-abi3-manylinux_2_17_${ARCH}\.manylinux2014_${ARCH})\.whl$" checksums.txt \
   | shasum -a 256 -c -) \
   || die "wheel checksum verification failed against checksums.txt of $TAG"
+fi
 
 # ── 2. install everything into the image (Hermes fork from its URL, herdr release, ATM prerelease) ─
 step "build (10-20 min the first time, seconds when nothing changed)"
