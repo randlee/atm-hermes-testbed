@@ -134,8 +134,13 @@ fetch_assets() {
     ATM_VERSION=$(echo "$ATM_ARCHIVE" | sed "s/atm_\\(.*\\)_${ATM_ARCH}.*/\\1/")
     echo "atm tarball override: $ATM_TARBALL (sha256 $(shasum -a 256 "$ATM_ARCHIVE" | cut -d' ' -f1))"
   else
+    # --clobber: assets/checksums.txt may already exist (committed or from a
+    # prior run) while the tarball is absent; without --clobber gh refuses to
+    # overwrite checksums.txt and the base/integration build dies before it
+    # starts (hit live 2026-12-03, v0.23.6-atm colima run). Re-fetch both fresh
+    # so the checksums always match the downloaded tarball.
     [ -f "$ATM_ARCHIVE" ] || gh release download "v$ATM_VERSION" --repo "$ATM_REPO" \
-      --pattern "$ATM_ARCHIVE" --pattern checksums.txt --dir .
+      --pattern "$ATM_ARCHIVE" --pattern checksums.txt --dir . --clobber
     grep "linux-gnu" checksums.txt | shasum -a 256 -c - || exit 1
   fi
 
