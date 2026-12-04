@@ -189,8 +189,9 @@ WORKDIR /opt/hermes
 # are `file:` workspace dependencies (ui-tui/package.json, web/package.json);
 # the workspace resolver needs real content, not a bare package.json.
 #
-# pnpm era: stage pnpm 12 (the lockfile's pin; node-deps.mjs requires the pnpm
-# native executable on PATH) and the pnpm manifests, but do NOT run a raw early
+# pnpm era: stage the EXACT pnpm pin from pm/lock.json (packages.pnpm.version;
+# node-deps.mjs enforces an exact match — pnpm@12 resolves to the latest 12.x
+# and fails the check) plus the pnpm manifests, but do NOT run a raw early
 # `pnpm install` — the assembler-era scripts/build/node-deps.mjs (the tag's own
 # version, run post-source-copy below) performs pnpm's frozen install itself,
 # exactly as upstream's frontend_build stage does. npm era: unchanged early
@@ -211,7 +212,9 @@ RUN --mount=type=bind,source=.,target=/ctx \
     cp -a /ctx/apps/shared apps/; \
     if [ "$PKG_MANAGER" = "pnpm" ]; then \
         cp /ctx/pnpm-lock.yaml /ctx/pnpm-workspace.yaml /ctx/.npmrc ./; \
-        npm install -g pnpm@12 --no-audit --fetch-retries=5; \
+        PNPM_PIN=$(node -e "process.stdout.write(require('/ctx/pm/lock.json').packages.pnpm.version)"); \
+        echo "staging pnpm@$PNPM_PIN (exact pin from pm/lock.json; node-deps.mjs enforces it)"; \
+        npm install -g "pnpm@$PNPM_PIN" --no-audit --fetch-retries=5; \
         pnpm --version; \
     else \
         cp /ctx/package-lock.json ./; \
