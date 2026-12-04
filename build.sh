@@ -190,11 +190,23 @@ build_base() {
     FRONTEND_ERA=legacy
   fi
   echo "frontend era: $FRONTEND_ERA"
+  # Package-manager era: upstream switched the JS workspaces npm→pnpm at
+  # v0.23.1 (7062229090). Detect by the lockfile the checked-out tag actually
+  # ships — file presence, never version-string parsing (same rule as the
+  # frontend era). pnpm tags have pnpm-lock.yaml and NO package-lock.json;
+  # Dockerfile.base's early manifest copy + install branches on this.
+  if [ -f "$FORK_WT/pnpm-lock.yaml" ]; then
+    PKG_MANAGER=pnpm
+  else
+    PKG_MANAGER=npm
+  fi
+  echo "package manager: $PKG_MANAGER"
   DOCKER_BUILDKIT=1 docker buildx build --platform "$DOCKER_PLAT" --load \
     --build-arg HERMES_GIT_SHA="$HERMES_SHA" \
     --build-arg HERMES_GIT_TAG="$HERMES_TAG" \
     --build-arg HERMES_AGENT_VERSION="$HERMES_VERSION" \
     --build-arg FRONTEND_ERA="$FRONTEND_ERA" \
+    --build-arg PKG_MANAGER="$PKG_MANAGER" \
     -t loki/hermes-testbed:base -f "$HERE/Dockerfile.base" "$FORK_WT"
   echo "== base build done: $HERMES_TAG @ $HERMES_SHA (hermes-agent $HERMES_VERSION) stamped in image =="
 }
